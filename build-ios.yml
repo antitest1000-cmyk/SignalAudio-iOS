@@ -1,0 +1,80 @@
+name: Build iPhone IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - '.github/workflows/build-ios.yml'
+      - 'SignalAudio/**'
+      - 'SignalAudio.xcodeproj/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned arm64 IPA
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodebuild -list -project SignalAudio.xcodeproj
+
+      - name: Build for a physical iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SignalAudio.xcodeproj \
+            -scheme SignalAudio \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/SignalDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS=arm64 \
+            build
+
+      - name: Package and verify unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/SignalDerivedData/Build/Products/Release-iphoneos/SignalAudio.app"
+          test -d "$APP"
+          test -f "$APP/Info.plist"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+          test -f "$APP/$EXECUTABLE"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$APP/Info.plist")" = APPL
+          test "$(/usr/bin/lipo -archs "$APP/$EXECUTABLE")" = arm64
+          STAGE="$RUNNER_TEMP/SignalIPA"
+          mkdir -p "$STAGE/Payload" "$GITHUB_WORKSPACE/dist"
+          ditto "$APP" "$STAGE/Payload/SignalAudio.app"
+          (
+            cd "$STAGE"
+            /usr/bin/zip -qry "$GITHUB_WORKSPACE/dist/SignalAudio.ipa" Payload
+          )
+          /usr/bin/unzip -t "$GITHUB_WORKSPACE/dist/SignalAudio.ipa"
+          shasum -a 256 "$GITHUB_WORKSPACE/dist/SignalAudio.ipa" > "$GITHUB_WORKSPACE/dist/SignalAudio.ipa.sha256"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SignalAudio-unsigned-IPA
+          path: |
+            dist/SignalAudio.ipa
+            dist/SignalAudio.ipa.sha256
+          if-no-files-found: error
+          retention-days: 7
